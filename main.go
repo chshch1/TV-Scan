@@ -30,13 +30,12 @@ var (
 
 // 默认扫描范围
 const (
-	defaultStartIP   = "239.253.92.10"
-	defaultEndIP     = "239.253.94.200"
-	defaultStartPort = "6001"
-	defaultEndPort   = "8130"
-	defaultWorkers   = "600"
-	defaultIPConc    = "25"
-	defaultDelayMs   = "500"
+	defaultStartIP  = "239.253.92.1"
+	defaultEndIP    = "239.253.94.100"
+	defaultPortSegs = "3000-3050,6001-6650,8001-8150"
+	defaultWorkers  = "600"
+	defaultIPConc   = "25"
+	defaultDelayMs  = "500"
 	// presetURL 已整理好的频道地址清单，扫描前先拉取，逐 IP 只验它列出的那个端口
 	// presetPrefix + 框里显示的路径 = 完整清单地址；框里只显示路径，前缀隐藏
 	presetPrefix = "https://gcore.jsdelivr.net/gh/"
@@ -93,8 +92,7 @@ var (
 	presetBox     *walk.ComboBox
 	startIPEdit   *walk.LineEdit
 	endIPEdit     *walk.LineEdit
-	startPrtEdit  *walk.LineEdit
-	endPrtEdit    *walk.LineEdit
+	portSegEdit   *walk.LineEdit
 	workersEdit   *walk.LineEdit
 	ipConcEdit    *walk.LineEdit
 	delayEdit     *walk.LineEdit
@@ -419,8 +417,8 @@ func main() {
 	err := MainWindow{
 		AssignTo:   &mw,
 		Title:      "组播扫描工具",
-		MinSize:    Size{Width: 1360, Height: 620},
-		Size:       Size{Width: 1560, Height: 820},
+		MinSize:    Size{Width: 1240, Height: 600},
+		Size:       Size{Width: 1400, Height: 780},
 		Background: SystemColorBrush{Color: walk.SysColorBtnFace},
 		Layout:     VBox{},
 		Children: []Widget{
@@ -452,12 +450,12 @@ func main() {
 					},
 				},
 			},
-			// 参数区：10 列 Grid = 每行 5 组「标签 | 控件」。标签列（偶数列）定宽 100 不拉伸，
-			// 控件列（奇数列）各拿 1 份权重，于是同一行的 5 个框严格等宽、上下两行也逐列对齐。
+			// 参数区：8 列 Grid = 每行 4 组「标签 | 控件」。标签列（偶数列）定宽 100 不拉伸，
+			// 控件列（奇数列）各拿 1 份权重，于是同一行的 4 个框严格等宽、上下两行也逐列对齐。
 			Composite{
 				Background: SystemColorBrush{Color: walk.SysColorBtnFace},
 				AssignTo:   &paramsRow,
-				Layout:     Grid{Columns: 10, Spacing: 6},
+				Layout:     Grid{Columns: 8, Spacing: 2},
 				Children:   paramCells(names),
 			},
 			// 按钮 + 勾选同一行：按钮去掉符号只留文字，三个勾选紧跟按钮右侧
@@ -483,7 +481,7 @@ func main() {
 					},
 					PushButton{
 						AssignTo:  &stopBtn,
-						Text:      "停止",
+						Text:      "结束",
 						Enabled:   false,
 						MinSize:   Size{Width: 92, Height: 32},
 						Font:      Font{Family: "Microsoft YaHei", PointSize: 11},
@@ -523,6 +521,27 @@ func main() {
 						Checked:  true,
 					},
 					HSpacer{},
+					Label{
+						Text:          "扫描方案:",
+						Font:          paramLabelFont,
+						MinSize:       Size{Width: paramLabelW},
+						MaxSize:       Size{Width: paramLabelW},
+						TextAlignment: AlignNear,
+					},
+					ComboBox{
+						AssignTo:     &presetBox,
+						Model:        presetNames(),
+						CurrentIndex: 1,
+						Font:         paramLabelFont,
+						MinSize:      Size{Width: 200},
+						MaxSize:      Size{Width: 200},
+						OnCurrentIndexChanged: func() {
+							if workersEdit == nil || ipConcEdit == nil || delayEdit == nil {
+								return
+							}
+							applyPreset(presetBox.CurrentIndex())
+						},
+					},
 				},
 			},
 			// 预置列表提示 / 总数·进度 / 端口·剩余 合并成一行，字号统一 11pt
@@ -563,7 +582,7 @@ func main() {
 
 	// 参数区列权重：偶数列（标签）不拉伸，奇数列（控件）各 1 份，行一律不伸缩
 	if gl, ok := paramsRow.Layout().(*walk.GridLayout); ok {
-		for c := 0; c < 10; c++ {
+		for c := 0; c < 8; c++ {
 			if c%2 == 0 {
 				gl.SetColumnStretchFactor(c, 0)
 			} else {
@@ -582,6 +601,8 @@ func main() {
 	buildPanes(mw)
 
 	mw.SizeChanged().Attach(func() { layoutPanes() })
+	// 首次显示前把窗口撑到能完整显示 25 行「正在扫描」
+	mw.Starting().Attach(func() { fitDefaultHeight() })
 	layoutPanes()
 
 	mw.Run()
@@ -925,20 +946,12 @@ func onStart() {
 		return
 	}
 
-	startPort, err := mustParseInt(startPrtEdit.Text())
-	if err != nil || startPort < 1 || startPort > 65535 {
-		walk.MsgBox(mw, "扫描工具", "无效的起始端口", walk.MsgBoxIconWarning)
+	segs, err := parsePortSegs(portSegEdit.Text())
+	if err != nil {
+		walk.MsgBox(mw, "扫描工具", "端口区域无效："+err.Error(), walk.MsgBoxIconWarning)
 		return
 	}
-	endPort, err := mustParseInt(endPrtEdit.Text())
-	if err != nil || endPort < 1 || endPort > 65535 {
-		walk.MsgBox(mw, "扫描工具", "无效的结束端口", walk.MsgBoxIconWarning)
-		return
-	}
-	if startPort > endPort {
-		walk.MsgBox(mw, "扫描工具", fmt.Sprintf("无效的端口范围: %d - %d", startPort, endPort), walk.MsgBoxIconWarning)
-		return
-	}
+	segPortsN := segCount(segs)
 
 	workers, err := mustParseInt(workersEdit.Text())
 	if err != nil || workers < 1 || workers > 4000 {
@@ -985,7 +998,7 @@ func onStart() {
 	curAddr.Store("")
 
 	// 端口总数 = IP 个数 × 每 IP 端口个数（命中即停会让实际探测数小于这个上限）
-	totalPorts := totalIPs * int64(endPort-startPort+1)
+	totalPorts := totalIPs * int64(segPortsN)
 
 	resMu.Lock()
 	resultsByIP = map[string][]string{}
@@ -1014,16 +1027,13 @@ func onStart() {
 	saveBtn.SetEnabled(true) // 扫描过程中随时可保存当前已有结果
 
 	log.Printf("开始扫描 %s 到 %s 的端口范围\n", startIP.String(), endIP.String())
-	log.Printf("端口范围 %d - %d，总并发 %d，IP并发 %d，组播延迟 %d ms，接口 %s；同一IP命中即跳过其余端口；预置列表优先=%v",
-		startPort, endPort, workers, ipConc, delayMs, interfaces[idx].name, plistBox != nil && plistBox.Checked())
+	log.Printf("端口区域 %s（%d 个端口 / IP），总并发 %d，IP并发 %d，组播延迟 %d ms，接口 %s；同一IP命中即跳过其余端口；预置列表优先=%v",
+		segText(segs), segPortsN, workers, ipConc, delayMs, interfaces[idx].name, plistBox != nil && plistBox.Checked())
 
 	go func() {
 		var doneIPs int64
 
-		ports := make([]int, 0, endPort-startPort+1)
-		for p := startPort; p <= endPort; p++ {
-			ports = append(ports, p)
-		}
+		ports := segPortList(segs)
 		// 单个 IP 每波同时探测的端口数：总并发 ÷ IP并发；下限 8，保证单个 IP 也能较快推进。
 		// 下限不能取太小：IP并发 开大时每 IP 每波只剩 1~2 个端口，晚端口的 IP 会一直拖到最后。
 		// 真正的"同时最多几个 socket"由 sem 卡死，不受这两个数组合影响。
@@ -1223,7 +1233,7 @@ func onStart() {
 									atomic.AddInt64(&doneIPs, 1)
 									atomic.AddInt64(&ipProbeSum, 1)
 									note := ""
-									if it.port < startPort || it.port > endPort {
+									if !inSegs(segs, it.port) {
 										note = "（端口在扫描端口段之外，仍采用）"
 									}
 									log.Printf("预置地址 %s（%s）校验通过%s，该 IP 跳过扫描", addr, it.name, note)
@@ -1263,7 +1273,7 @@ func onStart() {
 		// scanIP 扫完一个 IP：端口从小到大分波探测，命中媒体口即停本 IP
 		scanIP := func(ip uint32, dly int) {
 			ipStr := intToIP(ip).String()
-			setActiveIP(ipStr, startPort)
+			setActiveIP(ipStr, ports[0])
 			defer clearActiveIP(ipStr)
 			var myProbes int64 // 本 IP 实际探测了几个端口
 
@@ -1368,7 +1378,7 @@ func onStart() {
 				var wg2 sync.WaitGroup
 				for k := 1; k <= 2; k++ {
 					next := maxPort + k
-					if next > endPort {
+					if !inSegs(segs, next) {
 						break
 					}
 					wg2.Add(1)
@@ -1944,27 +1954,32 @@ func saveResults() {
 		walk.MsgBoxIconInformation)
 }
 
-// ---------- 参数区 4 行：两端分散对齐 ----------
+// ---------- 参数区：标签左对齐、定宽 ----------
 //
-// 每行是一个 HBox：[标签][控件]  … HSpacer …  [标签][控件]
-// HSpacer 吃掉全部剩余宽度，于是第一组贴左、最后一组贴右，窗口拉宽时自动拉开。
+// 标签一律左对齐（AlignNear）且宽度固定，于是第一列标签的左边缘与下方「开始」按钮齐平，
+// 各列控件也逐列对齐；标签宽度只留够最长的「预置列表:」。
 
 var paramLabelFont = Font{Family: "Microsoft YaHei", PointSize: 11}
+
+// paramLabelW 参数区标签列宽（固定值，够显示「网络接口:」这类 5 个字符即可）。
+var paramLabelW = 76
 
 func paramLabel(text string) Label {
 	return Label{
 		Text:          text,
 		Font:          paramLabelFont,
-		TextAlignment: AlignFar,
-		MinSize:       Size{Width: 100},
-		MaxSize:       Size{Width: 100},
+		TextAlignment: AlignNear,
+		MinSize:       Size{Width: paramLabelW},
+		MaxSize:       Size{Width: paramLabelW},
 	}
 }
 
-// ---------- 参数区：10 列 Grid，两行各五组 ----------
+// ---------- 参数区：8 列 Grid，两行各四组 ----------
 //
-// 第一行：网络接口 / 扫描方案 / 总并发数 / 并发地址 / 延迟毫秒
-// 第二行：起始地址 / 结束地址 / 起始端口 / 结束端口 / 预置列表
+// 第一行：网络接口 / 起始地址 / 结束地址 / 端口段
+// 第二行：总并发数 / 并发地址 / 延迟毫秒 / 预置列表
+//
+// 「扫描方案」不在参数区：它贴在按钮行最右侧，跟勾选项同一行。
 
 func paramCells(names []string) []Widget {
 	return []Widget{
@@ -1977,37 +1992,116 @@ func paramCells(names []string) []Widget {
 			MinSize:      Size{Width: 220},
 			MaxSize:      Size{Width: 100000},
 		},
-		paramLabel("扫描方案:"),
-		ComboBox{
-			AssignTo:     &presetBox,
-			Model:        presetNames(),
-			CurrentIndex: 1,
-			Font:         paramLabelFont,
-			MinSize:      Size{Width: 220},
-			MaxSize:      Size{Width: 100000},
-			OnCurrentIndexChanged: func() {
-				if workersEdit == nil || ipConcEdit == nil || delayEdit == nil {
-					return
-				}
-				applyPreset(presetBox.CurrentIndex())
-			},
-		},
+		paramLabel("起始地址:"),
+		LineEdit{AssignTo: &startIPEdit, Text: defaultStartIP, Font: paramLabelFont, MinSize: Size{Width: 220}, MaxSize: Size{Width: 100000}},
+		paramLabel("结束地址:"),
+		LineEdit{AssignTo: &endIPEdit, Text: defaultEndIP, Font: paramLabelFont, MinSize: Size{Width: 220}, MaxSize: Size{Width: 100000}},
+		paramLabel("端口区域:"),
+		LineEdit{AssignTo: &portSegEdit, Text: defaultPortSegs, Font: paramLabelFont, MinSize: Size{Width: 220}, MaxSize: Size{Width: 100000}},
+
 		paramLabel("总并发数:"),
 		LineEdit{AssignTo: &workersEdit, Text: defaultWorkers, Font: paramLabelFont, MinSize: Size{Width: 220}, MaxSize: Size{Width: 100000}},
 		paramLabel("并发地址:"),
 		LineEdit{AssignTo: &ipConcEdit, Text: defaultIPConc, Font: paramLabelFont, MinSize: Size{Width: 220}, MaxSize: Size{Width: 100000}},
 		paramLabel("延迟毫秒:"),
 		LineEdit{AssignTo: &delayEdit, Text: defaultDelayMs, Font: paramLabelFont, MinSize: Size{Width: 220}, MaxSize: Size{Width: 100000}},
-
-		paramLabel("起始地址:"),
-		LineEdit{AssignTo: &startIPEdit, Text: defaultStartIP, Font: paramLabelFont, MinSize: Size{Width: 220}, MaxSize: Size{Width: 100000}},
-		paramLabel("结束地址:"),
-		LineEdit{AssignTo: &endIPEdit, Text: defaultEndIP, Font: paramLabelFont, MinSize: Size{Width: 220}, MaxSize: Size{Width: 100000}},
-		paramLabel("起始端口:"),
-		LineEdit{AssignTo: &startPrtEdit, Text: defaultStartPort, Font: paramLabelFont, MinSize: Size{Width: 220}, MaxSize: Size{Width: 100000}},
-		paramLabel("结束端口:"),
-		LineEdit{AssignTo: &endPrtEdit, Text: defaultEndPort, Font: paramLabelFont, MinSize: Size{Width: 220}, MaxSize: Size{Width: 100000}},
 		paramLabel("预置列表:"),
 		LineEdit{AssignTo: &presetEdit, Text: presetPath, Font: paramLabelFont, MinSize: Size{Width: 220}, MaxSize: Size{Width: 100000}},
 	}
+}
+
+// ---------------- 端口段 ----------------
+
+// portSeg 一个闭区间端口段（含 lo、hi）。
+type portSeg struct{ lo, hi int }
+
+// parsePortSegs 解析「端口段」输入：逗号/顿号/分号/空格分隔，每段写 "a-b" 或单个端口。
+// 解析后按起点排序并合并重叠或紧邻的段，避免同一端口测两次。
+func parsePortSegs(s string) ([]portSeg, error) {
+	rep := strings.NewReplacer("，", ",", "、", ",", "；", ",", ";", ",", "\t", ",", " ", ",")
+	var segs []portSeg
+	for _, part := range strings.Split(rep.Replace(s), ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		var lo, hi int
+		if i := strings.IndexAny(part, "-~"); i > 0 {
+			a, err1 := mustParseInt(strings.TrimSpace(part[:i]))
+			b, err2 := mustParseInt(strings.TrimSpace(part[i+1:]))
+			if err1 != nil || err2 != nil {
+				return nil, fmt.Errorf("「%s」格式不对，应写成 6001-6649", part)
+			}
+			lo, hi = a, b
+		} else {
+			a, err := mustParseInt(part)
+			if err != nil {
+				return nil, fmt.Errorf("「%s」不是数字", part)
+			}
+			lo, hi = a, a
+		}
+		if lo < 1 || hi > 65535 || lo > hi {
+			return nil, fmt.Errorf("「%s」超出 1-65535 或起止颠倒", part)
+		}
+		segs = append(segs, portSeg{lo, hi})
+	}
+	if len(segs) == 0 {
+		return nil, fmt.Errorf("没有端口段")
+	}
+	sort.Slice(segs, func(i, j int) bool { return segs[i].lo < segs[j].lo })
+	out := []portSeg{segs[0]}
+	for _, s2 := range segs[1:] {
+		last := &out[len(out)-1]
+		if s2.lo <= last.hi+1 {
+			if s2.hi > last.hi {
+				last.hi = s2.hi
+			}
+			continue
+		}
+		out = append(out, s2)
+	}
+	return out, nil
+}
+
+// segCount 各段端口数之和（段已合并，无重复）。
+func segCount(segs []portSeg) int {
+	n := 0
+	for _, s := range segs {
+		n += s.hi - s.lo + 1
+	}
+	return n
+}
+
+// segPortList 展开成升序端口列表。
+func segPortList(segs []portSeg) []int {
+	ports := make([]int, 0, segCount(segs))
+	for _, s := range segs {
+		for p := s.lo; p <= s.hi; p++ {
+			ports = append(ports, p)
+		}
+	}
+	return ports
+}
+
+// inSegs 端口是否落在某个段内。
+func inSegs(segs []portSeg, p int) bool {
+	for _, s := range segs {
+		if p >= s.lo && p <= s.hi {
+			return true
+		}
+	}
+	return false
+}
+
+// segText 段列表转回 "a-b,c-d" 文本，用于日志。
+func segText(segs []portSeg) string {
+	parts := make([]string, 0, len(segs))
+	for _, s := range segs {
+		if s.lo == s.hi {
+			parts = append(parts, itoa(s.lo))
+		} else {
+			parts = append(parts, itoa(s.lo)+"-"+itoa(s.hi))
+		}
+	}
+	return strings.Join(parts, ",")
 }
