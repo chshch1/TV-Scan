@@ -32,7 +32,7 @@ var (
 const (
 	defaultStartIP  = "239.253.92.1"
 	defaultEndIP    = "239.253.94.100"
-	defaultPortSegs = "3000-3050,6001-6650,8001-8150"
+	defaultPortSegs = "3001-3050,6001-6650,8001-8150"
 	defaultWorkers  = "600"
 	defaultIPConc   = "25"
 	defaultDelayMs  = "500"
