@@ -1,0 +1,43 @@
+name: Build
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build EXE
+        shell: pwsh
+        run: |
+          $name = "TV-Scan-${{ github.ref_name }}.exe"
+          go build -trimpath -ldflags="-H windowsgui -s -w" -o $name .
+          Get-Item $name | Select-Object Name, Length
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TV-Scan-${{ github.ref_name }}
+          path: TV-Scan-*.exe
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: TV-Scan-*.exe
+          generate_release_notes: true

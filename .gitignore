@@ -1,0 +1,19 @@
+# 构建产物
+*.exe
+*.syso.bak
+
+# 运行产物（exe 同目录生成）
+扫描日志.log
+扫描日志-*.log
+扫描结果.txt
+
+# 临时/备份
+*.bak
+*.bak.txt
+main.v*.go.txt
+
+# 编辑器与系统
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
