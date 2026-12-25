@@ -17,3 +17,7 @@ main.v*.go.txt
 .idea/
 .DS_Store
 Thumbs.db
+
+# 构建时生成的资源
+*.syso
+icons/app.ico

@@ -22,6 +22,16 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      - name: 还原图标并生成资源（exe 图标 + 高 DPI manifest）
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path icons | Out-Null
+          [IO.File]::WriteAllBytes("$PWD\icons\app.ico", [Convert]::FromBase64String((Get-Content icons\app.ico.b64 -Raw)))
+          go install github.com/akavel/rsrc@latest
+          $rsrc = Join-Path (go env GOPATH) "bin\rsrc.exe"
+          & $rsrc -manifest app.manifest -ico icons\app.ico -o rsrc_windows_amd64.syso
+          Get-Item rsrc_windows_amd64.syso | Select-Object Name, Length
+
       - name: Build EXE
         shell: pwsh
         run: |

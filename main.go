@@ -20,7 +20,6 @@ import (
 
 	"github.com/lxn/walk"
 	. "github.com/lxn/walk/declarative"
-	"github.com/lxn/win"
 	"golang.org/x/net/ipv4"
 )
 
@@ -39,7 +38,10 @@ const (
 	defaultIPConc    = "25"
 	defaultDelayMs   = "500"
 	// presetURL 已整理好的频道地址清单，扫描前先拉取，逐 IP 只验它列出的那个端口
-	presetURL = "https://gcore.jsdelivr.net/gh/chshch1/Csc-TV@main/udp"
+	// presetPrefix + 框里显示的路径 = 完整清单地址；框里只显示路径，前缀隐藏
+	presetPrefix = "https://gcore.jsdelivr.net/gh/"
+	presetPath   = "chshch1/Csc-TV@main/udp"
+	presetURL    = presetPrefix + presetPath
 )
 
 // scanPreset 一组调好的扫描参数，由界面上的「场景」下拉框一次填入
@@ -109,15 +111,21 @@ var (
 	totalLbl      *walk.Label
 	portLbl       *walk.Label
 	currentLbl    *walk.Label
-	resultsEdit   *walk.TextEdit
-	activeEdit    *walk.TextEdit
+	activeView    *listCard // 左栏：自绘卡片（在扫 IP）
+	resultView    *listCard // 右栏：自绘卡片（命中结果表，表头 + 斑马纹 + 滚动条）
 	panesRow      *walk.Composite
 	progressRow   *walk.Composite
 	paramsRow     *walk.Composite
+	presetEdit    *walk.LineEdit
 	checksRow     *walk.Composite
 	btnRow        *walk.Composite
 	rightTitleLbl *walk.Label
+	appIconView   *walk.ImageView
+	titleLbl      *walk.Label
+	subLbl        *walk.Label
+	statusLbl     *walk.Label
 	paneBg        walk.Brush // 必须长期持有，否则 brush 被回收后背景会画成黑块
+	cardBg        walk.Brush // 参数卡片浅底
 	leftPane      *walk.Composite
 	rightPane     *walk.Composite
 
@@ -264,13 +272,20 @@ func resultLayout() (int, int) {
 	return cols, cell
 }
 
-// refreshResults 按当前窗口宽度重画结果区
+// refreshResults 用当前命中结果重建右栏数据（必须在 UI 线程调用）
 func refreshResults() {
-	if resultsEdit == nil {
+	if resultView == nil {
 		return
 	}
-	cols, cell := resultLayout()
-	resultsEdit.SetText(rebuildResultsText(cols, cell))
+	rows := buildResultRows()
+	named := 0
+	for _, r := range rows {
+		if r.name != "" {
+			named++
+		}
+	}
+	setResultRows(rows, named)
+	resultView.Invalidate()
 }
 
 // snapshotAddrs 按 IP 升序拍平所有命中地址，供保存使用
@@ -403,118 +418,126 @@ func main() {
 
 	err := MainWindow{
 		AssignTo:   &mw,
-		Title:      "扫描工具",
-		MinSize:    Size{Width: 900, Height: 560},
-		Size:       Size{Width: 940, Height: 790},
+		Title:      "组播扫描工具",
+		MinSize:    Size{Width: 1360, Height: 620},
+		Size:       Size{Width: 1560, Height: 820},
 		Background: SystemColorBrush{Color: walk.SysColorBtnFace},
 		Layout:     VBox{},
 		Children: []Widget{
+			// 顶部品牌行：应用图标 + 名称 + 版本 + 右侧状态
 			Composite{
 				Background: SystemColorBrush{Color: walk.SysColorBtnFace},
-				Layout:     Grid{Columns: 6, Spacing: 6},
+				Layout:     HBox{Spacing: 8},
 				Children: []Widget{
-					Label{Text: "网络接口:"},
-					ComboBox{
-						ColumnSpan:   3,
-						AssignTo:     &ifaceBox,
-						Model:        names,
-						CurrentIndex: 0,
+					ImageView{
+						AssignTo: &appIconView,
+						MinSize:  Size{Width: 26, Height: 30},
+						MaxSize:  Size{Width: 30, Height: 34},
 					},
-					Label{Text: "场景:"},
-					ComboBox{
-						AssignTo:     &presetBox,
-						Model:        presetNames(),
-						CurrentIndex: 1,
-						OnCurrentIndexChanged: func() {
-							// 窗口创建过程中其它输入框可能还没赋值，先挡一下
-							if workersEdit == nil || ipConcEdit == nil || delayEdit == nil {
-								return
-							}
-							applyPreset(presetBox.CurrentIndex())
-						},
+					Label{
+						AssignTo: &titleLbl,
+						Text:     "组播扫描工具",
+						Font:     Font{Family: "Microsoft YaHei", PointSize: 15, Bold: true},
 					},
-
-					Label{Text: "起始IP:"},
-					LineEdit{AssignTo: &startIPEdit, Text: defaultStartIP, ColumnSpan: 2},
-					Label{Text: "结束IP:"},
-					LineEdit{AssignTo: &endIPEdit, Text: defaultEndIP, ColumnSpan: 2},
-
-					Label{Text: "起始端口:"},
-					LineEdit{AssignTo: &startPrtEdit, Text: defaultStartPort, ColumnSpan: 2},
-					Label{Text: "结束端口:"},
-					LineEdit{AssignTo: &endPrtEdit, Text: defaultEndPort, ColumnSpan: 2},
-
-					Label{Text: "总并发:"},
-					LineEdit{AssignTo: &workersEdit, Text: defaultWorkers},
-					Label{Text: "IP并发:"},
-					LineEdit{AssignTo: &ipConcEdit, Text: defaultIPConc},
-					Label{Text: "组播延迟(毫秒):"},
-					LineEdit{AssignTo: &delayEdit, Text: defaultDelayMs},
-				},
-			},
-			// 复选框单独一行，避免按钮行被挤爆
-			Composite{
-				Background: SystemColorBrush{Color: walk.SysColorBtnFace},
-				AssignTo:   &checksRow,
-				Layout:     HBox{},
-				Children: []Widget{
-					CheckBox{
-						AssignTo: &mediaOnlyBox,
-						Text:     "只保留媒体流",
-						Checked:  true,
-					},
-					CheckBox{
-						AssignTo: &recheckBox,
-						Text:     "复查未命中",
-						Checked:  true,
-					},
-					CheckBox{
-						AssignTo: &plistBox,
-						Text:     "预置列表优先",
-						Checked:  true,
+					Label{
+						AssignTo: &subLbl,
+						Text:     "IPTV 组播盲扫 · 媒体口识别 · 清单校验",
+						Font:     Font{Family: "Microsoft YaHei", PointSize: 9},
 					},
 					HSpacer{},
-					Label{Text: "预置列表：Csc-TV/udp（列表内 IP 先验端口，有效则跳过该 IP）"},
+					Label{
+						AssignTo: &statusLbl,
+						Text:     "就绪",
+						Font:     Font{Family: "Microsoft YaHei", PointSize: 11},
+					},
 				},
 			},
+			// 参数区：10 列 Grid = 每行 5 组「标签 | 控件」。标签列（偶数列）定宽 100 不拉伸，
+			// 控件列（奇数列）各拿 1 份权重，于是同一行的 5 个框严格等宽、上下两行也逐列对齐。
+			Composite{
+				Background: SystemColorBrush{Color: walk.SysColorBtnFace},
+				AssignTo:   &paramsRow,
+				Layout:     Grid{Columns: 10, Spacing: 6},
+				Children:   paramCells(names),
+			},
+			// 按钮 + 勾选同一行：按钮去掉符号只留文字，三个勾选紧跟按钮右侧
 			Composite{
 				Background: SystemColorBrush{Color: walk.SysColorBtnFace},
 				AssignTo:   &btnRow,
-				Layout:     HBox{},
+				Layout:     HBox{Spacing: 10},
 				Children: []Widget{
 					PushButton{
 						AssignTo:  &startBtn,
 						Text:      "开始",
+						MinSize:   Size{Width: 92, Height: 32},
+						Font:      Font{Family: "Microsoft YaHei", PointSize: 11},
 						OnClicked: func() { onStart() },
 					},
 					PushButton{
 						AssignTo:  &pauseBtn,
 						Text:      "暂停",
 						Enabled:   false,
+						MinSize:   Size{Width: 92, Height: 32},
+						Font:      Font{Family: "Microsoft YaHei", PointSize: 11},
 						OnClicked: func() { togglePause() },
 					},
 					PushButton{
 						AssignTo:  &stopBtn,
 						Text:      "停止",
 						Enabled:   false,
+						MinSize:   Size{Width: 92, Height: 32},
+						Font:      Font{Family: "Microsoft YaHei", PointSize: 11},
 						OnClicked: func() { onStop() },
 					},
 					PushButton{
 						AssignTo:  &saveBtn,
 						Text:      "保存",
+						MinSize:   Size{Width: 92, Height: 32},
+						Font:      Font{Family: "Microsoft YaHei", PointSize: 11},
 						OnClicked: func() { saveResults() },
 					},
 					PushButton{
 						AssignTo:  &logBtn,
 						Text:      "日志",
+						MinSize:   Size{Width: 92, Height: 32},
+						Font:      Font{Family: "Microsoft YaHei", PointSize: 11},
 						OnClicked: func() { openLog() },
 					},
+					HSpacer{MinSize: Size{Width: 14}, MaxSize: Size{Width: 14}},
+					CheckBox{
+						AssignTo: &mediaOnlyBox,
+						Text:     "只保留媒体流",
+						Font:     Font{Family: "Microsoft YaHei", PointSize: 11},
+						Checked:  true,
+					},
+					CheckBox{
+						AssignTo: &recheckBox,
+						Text:     "复查未命中",
+						Font:     Font{Family: "Microsoft YaHei", PointSize: 11},
+						Checked:  true,
+					},
+					CheckBox{
+						AssignTo: &plistBox,
+						Text:     "预置列表优先",
+						Font:     Font{Family: "Microsoft YaHei", PointSize: 11},
+						Checked:  true,
+					},
 					HSpacer{},
-					Label{AssignTo: &totalLbl, Text: "总数: 0"},
-					Label{AssignTo: &progressLbl, Text: "进度: 0/0"},
 				},
 			},
-			// 端口进度与剩余时间放在进度条右侧，同一行
+			// 预置列表提示 / 总数·进度 / 端口·剩余 合并成一行，字号统一 11pt
+			Composite{
+				Background: SystemColorBrush{Color: walk.SysColorBtnFace},
+				AssignTo:   &checksRow,
+				Layout:     HBox{Spacing: 16},
+				Children: []Widget{
+					Label{AssignTo: &totalLbl, Text: "总数: 0 IP", Font: Font{Family: "Microsoft YaHei", PointSize: 11}},
+					Label{AssignTo: &progressLbl, Text: "进度: 0/0 IP", Font: Font{Family: "Microsoft YaHei", PointSize: 11}},
+					HSpacer{},
+					Label{AssignTo: &portLbl, Text: "端口: 0 / 0　　剩余: -", Font: Font{Family: "Microsoft YaHei", PointSize: 11}},
+				},
+			},
+			// 进度条独占一行、拉满宽度
 			Composite{
 				Background: SystemColorBrush{Color: walk.SysColorBtnFace},
 				AssignTo:   &progressRow,
@@ -523,9 +546,9 @@ func main() {
 					ProgressBar{
 						AssignTo: &progressBar,
 						MaxValue: 10000,
-						MinSize:  Size{Width: 600, Height: 18},
+						MinSize:  Size{Width: 560, Height: 22},
+						MaxSize:  Size{Width: 100000, Height: 22},
 					},
-					Label{AssignTo: &portLbl, Text: "端口: 0 / 0　　剩余: -"},
 				},
 			},
 			// 撑杆：让 VBox 的多余高度全部落到它身上，上面几行才会保持紧凑，
@@ -537,6 +560,22 @@ func main() {
 		log.Printf("创建窗口失败: %v", err)
 		return
 	}
+
+	// 参数区列权重：偶数列（标签）不拉伸，奇数列（控件）各 1 份，行一律不伸缩
+	if gl, ok := paramsRow.Layout().(*walk.GridLayout); ok {
+		for c := 0; c < 10; c++ {
+			if c%2 == 0 {
+				gl.SetColumnStretchFactor(c, 0)
+			} else {
+				gl.SetColumnStretchFactor(c, 1)
+			}
+		}
+		for r := 0; r < 8; r++ {
+			gl.SetRowStretchFactor(r, 0)
+		}
+	}
+
+	applyAppIcon(mw, appIconView)
 
 	// 两栏不进 declarative 的 VBox：它在布局管理器里时，每次重排都会把我们设的尺寸改回去。
 	// 单独建成 mw 的直接子窗口，关掉它自己的布局，全部由 arrangePanes 按像素摆放。
@@ -625,31 +664,44 @@ func buildPanes(owner walk.Container) {
 		rightPane.SetBackground(bg)
 	}
 
+	// 两栏标题现在画在卡片内部，这两个 Label 只当文本容器留着（不再显示），
+	// 以免扫描流程里散落各处的 SetText 调用要全改。
 	if currentLbl, err = walk.NewLabel(leftPane); err != nil {
 		log.Printf("创建左栏标题失败: %v", err)
 		return
 	}
 	currentLbl.SetText("正在扫描的 IP: 0 个")
+	currentLbl.SetVisible(false)
 
-	if activeEdit, err = walk.NewTextEditWithStyle(leftPane, win.WS_VSCROLL); err != nil {
-		log.Printf("创建左栏文本框失败: %v", err)
+	initPretty()
+
+	if activeView, err = newListCard(leftPane, kindActive, rowHActive,
+		func() string { return "正在扫描" },
+		func() string {
+			n := activeCount()
+			if activeView != nil && activeView.needBarN(n) {
+				return itoa(n) + " 个 · 滚动"
+			}
+			return itoa(n) + " 个"
+		},
+		activeListRows); err != nil {
+		log.Printf("创建左栏自绘卡片失败: %v", err)
 		return
 	}
-	activeEdit.SetReadOnly(true)
 
 	if rightTitleLbl, err = walk.NewLabel(rightPane); err != nil {
 		log.Printf("创建右栏标题失败: %v", err)
 		return
 	}
 	rightTitleLbl.SetText("扫描结果:")
+	rightTitleLbl.SetVisible(false)
 
-	if resultsEdit, err = walk.NewTextEditWithStyle(rightPane, win.WS_VSCROLL); err != nil {
-		log.Printf("创建右栏文本框失败: %v", err)
+	if resultView, err = newListCard(rightPane, kindResult, rowHResult,
+		func() string { return "命中结果" },
+		resultSubText,
+		func() []listRow { return resultRowsSnapshot() }); err != nil {
+		log.Printf("创建右栏自绘卡片失败: %v", err)
 		return
-	}
-	resultsEdit.SetReadOnly(true)
-	if f, e := walk.NewFont("Consolas", 10, 0); e == nil {
-		resultsEdit.SetFont(f)
 	}
 }
 
@@ -667,15 +719,15 @@ func arrangePanes() {
 
 	// 进度条拉满到窗口宽度（右侧 340 留给端口/剩余）
 	if progressBar != nil {
-		bw := w - 340
+		bw := w - 6
 		if bw < 200 {
 			bw = 200
 		}
-		progressBar.SetBoundsPixels(walk.Rectangle{X: 0, Y: 3, Width: bw, Height: 20})
+		progressBar.SetBoundsPixels(walk.Rectangle{X: 0, Y: 2, Width: bw, Height: 22})
 	}
 
-	// 两栏的顶部接着进度行
-	y := 208
+	// 两栏的顶部接着进度行（取不到进度行位置时的回落值，已按新增品牌行调整）
+	y := 320
 	if progressRow != nil {
 		if b := progressRow.BoundsPixels(); b.Height > 0 && b.Y > 0 {
 			y = b.Y + b.Height + 2
@@ -687,43 +739,40 @@ func arrangePanes() {
 	if h < 120 {
 		h = 120
 	}
-	if panesRow == nil || leftPane == nil || rightPane == nil || activeEdit == nil || resultsEdit == nil {
+	if panesRow == nil || leftPane == nil || rightPane == nil || activeView == nil || resultView == nil {
 		return
 	}
 
 	panesRow.SetBoundsPixels(walk.Rectangle{X: 4, Y: top, Width: w, Height: h})
 
-	lw := 290
-	if lw > w/3 {
-		lw = w / 3
+	lw := int(430*dpiScale + 0.5)
+	if lw > w*2/5 {
+		lw = w * 2 / 5
 	}
-	rw := w - lw - 8
+	rw := w - lw - 10
 	leftPane.SetBoundsPixels(walk.Rectangle{X: 0, Y: 0, Width: lw, Height: h})
-	rightPane.SetBoundsPixels(walk.Rectangle{X: lw + 8, Y: 0, Width: rw, Height: h})
+	rightPane.SetBoundsPixels(walk.Rectangle{X: lw + 10, Y: 0, Width: rw, Height: h})
 
-	const titleH = 20
-	if currentLbl != nil {
-		currentLbl.SetBoundsPixels(walk.Rectangle{X: 0, Y: 0, Width: lw, Height: titleH})
-	}
-	if rightTitleLbl != nil {
-		rightTitleLbl.SetBoundsPixels(walk.Rectangle{X: 0, Y: 0, Width: rw, Height: titleH})
-	}
-	activeEdit.SetBoundsPixels(walk.Rectangle{X: 0, Y: titleH + 2, Width: lw, Height: h - titleH - 4})
-	resultsEdit.SetBoundsPixels(walk.Rectangle{X: 0, Y: titleH + 2, Width: rw, Height: h - titleH - 4})
+	// 标题画在卡片内，两栏各自铺满整栏
+	activeView.SetBoundsPixels(walk.Rectangle{X: 0, Y: 0, Width: lw, Height: h})
+	resultView.SetBoundsPixels(walk.Rectangle{X: 0, Y: 0, Width: rw, Height: h})
 
 	if verboseLayout {
-		log.Printf("摆放: 顶部=%d 两栏=%dx%d 左=%d 右=%d 结果框=%dx%d",
-			top, w, h, lw, rw, resultsEdit.BoundsPixels().Width, resultsEdit.BoundsPixels().Height)
+		log.Printf("摆放: 顶部=%d 两栏=%dx%d 左=%d 右=%d 结果卡片=%dx%d",
+			top, w, h, lw, rw, resultView.BoundsPixels().Width, resultView.BoundsPixels().Height)
 	}
 }
 
 func printLayoutLog(cb walk.Rectangle, bodyH int) {
+	if mw == nil || leftPane == nil || rightPane == nil || resultView == nil {
+		return
+	}
 	b := mw.BoundsPixels()
-	log.Printf("布局: 客户区 %dx%d 目标两栏高=%d 左栏=%dx%d 右栏=%dx%d 结果框=%dx%d 窗口=(%d,%d %dx%d)",
+	log.Printf("布局: 客户区 %dx%d 目标两栏高=%d 左栏=%dx%d 右栏=%dx%d 结果卡片=%dx%d 窗口=(%d,%d %dx%d)",
 		cb.Width, cb.Height, bodyH,
 		leftPane.Bounds().Width, leftPane.Bounds().Height,
 		rightPane.Bounds().Width, rightPane.Bounds().Height,
-		resultsEdit.Bounds().Width, resultsEdit.Bounds().Height,
+		resultView.Bounds().Width, resultView.Bounds().Height,
 		b.X, b.Y, b.Width, b.Height)
 }
 
@@ -825,12 +874,18 @@ func togglePause() {
 	if atomic.LoadInt32(&pauseFlag) == 1 {
 		atomic.StoreInt32(&pauseFlag, 0)
 		pauseBtn.SetText("暂停")
+		if statusLbl != nil {
+			statusLbl.SetText("● 扫描中")
+		}
 		log.Printf("继续扫描")
 		return
 	}
 	atomic.StoreInt32(&pauseFlag, 1)
 	pauseBtn.SetText("继续")
 	currentLbl.SetText("已暂停（点「继续」恢复）")
+	if statusLbl != nil {
+		statusLbl.SetText("已暂停")
+	}
 	log.Printf("扫描已暂停")
 }
 
@@ -844,6 +899,9 @@ func onStop() {
 	pauseBtn.SetEnabled(false)
 	stopBtn.SetEnabled(false)
 	currentLbl.SetText("正在停止…")
+	if statusLbl != nil {
+		statusLbl.SetText("● 正在停止")
+	}
 	log.Printf("用户停止扫描")
 }
 
@@ -933,13 +991,22 @@ func onStart() {
 	resultsByIP = map[string][]string{}
 	resMu.Unlock()
 
-	resultsEdit.SetText("")
+	setResultRows(nil, 0)
+	if resultView != nil {
+		resultView.offset = 0
+		resultView.Invalidate()
+	}
+	if statusLbl != nil {
+		statusLbl.SetText("● 扫描中")
+	}
 	progressBar.SetValue(0)
 	progressLbl.SetText(fmt.Sprintf("进度: 0/%d IP", totalIPs))
 	totalLbl.SetText(fmt.Sprintf("总数: %d IP", totalIPs))
 	portLbl.SetText(fmt.Sprintf("端口: 0 / %s　　剩余: -", fmtThousands(totalPorts)))
 	currentLbl.SetText("正在扫描的 IP: 0 个")
-	activeEdit.SetText("")
+	if activeView != nil {
+		activeView.Invalidate()
+	}
 	startBtn.SetEnabled(false)
 	pauseBtn.SetText("暂停")
 	pauseBtn.SetEnabled(true)
@@ -996,7 +1063,7 @@ func onStart() {
 						rd := atomic.LoadInt64(&reDone)
 						rt := atomic.LoadInt64(&reTotal)
 						pd := atomic.LoadInt64(&portDone)
-						activeText, activeN := snapshotActive()
+						activeN := activeCount()
 						mw.Synchronize(func() {
 							if rt > 0 {
 								progressBar.SetValue(int(rd * 10000 / rt))
@@ -1004,8 +1071,8 @@ func onStart() {
 							progressLbl.SetText(fmt.Sprintf("预置校验: %d/%d IP", rd, rt))
 							portLbl.SetText(fmt.Sprintf("累计探测: %s 个端口", fmtThousands(pd)))
 							currentLbl.SetText(fmt.Sprintf("正在扫描的 IP: %d 个（预置校验）", activeN))
-							if activeEdit.Text() != activeText {
-								activeEdit.SetText(activeText)
+							if activeView != nil {
+								activeView.Invalidate()
 							}
 						})
 						continue
@@ -1015,7 +1082,7 @@ func onStart() {
 						rd := atomic.LoadInt64(&reDone)
 						rt := atomic.LoadInt64(&reTotal)
 						pd := atomic.LoadInt64(&portDone)
-						activeText, activeN := snapshotActive()
+						activeN := activeCount()
 						mw.Synchronize(func() {
 							if rt > 0 {
 								progressBar.SetValue(int(rd * 10000 / rt))
@@ -1023,8 +1090,8 @@ func onStart() {
 							progressLbl.SetText(fmt.Sprintf("复查: %d/%d IP", rd, rt))
 							portLbl.SetText(fmt.Sprintf("累计探测: %s 个端口（含复查）", fmtThousands(pd)))
 							currentLbl.SetText(fmt.Sprintf("正在扫描的 IP: %d 个（复查中）", activeN))
-							if activeEdit.Text() != activeText {
-								activeEdit.SetText(activeText)
+							if activeView != nil {
+								activeView.Invalidate()
 							}
 						})
 						continue
@@ -1034,7 +1101,7 @@ func onStart() {
 						d = totalIPs
 					}
 					pd := atomic.LoadInt64(&portDone)
-					activeText, activeN := snapshotActive()
+					activeN := activeCount()
 					eta := estimateRemain(startAt, pd, atomic.LoadInt64(&ipProbeSum), d, totalIPs)
 					portText := fmt.Sprintf("端口: %s / %s（%s）　　剩余: %s",
 						fmtThousands(pd), fmtThousands(totalPorts), fmtPercent(pd, totalPorts), eta)
@@ -1047,8 +1114,8 @@ func onStart() {
 							title += "（已暂停）"
 						}
 						currentLbl.SetText(title)
-						if activeEdit.Text() != activeText {
-							activeEdit.SetText(activeText)
+						if activeView != nil {
+							activeView.Invalidate()
 						}
 					})
 				}
@@ -1063,11 +1130,32 @@ func onStart() {
 		skipIP := map[uint32]bool{}
 		presetInRange, presetOK := 0, 0
 		if plistBox != nil && plistBox.Checked() && atomic.LoadInt32(&stopFlag) == 0 {
-			log.Printf("开始拉取预置列表 %s", presetURL)
-			list, err := fetchPresetList(presetURL)
+			listURL := presetURL
+			if presetEdit != nil {
+				if t := strings.TrimSpace(presetEdit.Text()); t != "" {
+					// 框里只填路径（如 chshch1/Csc-TV@main/udp）时自动补上前缀
+					if strings.HasPrefix(t, "http://") || strings.HasPrefix(t, "https://") {
+						listURL = t
+					} else {
+						listURL = presetPrefix + strings.TrimPrefix(t, "/")
+					}
+				}
+			}
+			log.Printf("开始拉取预置列表 %s", listURL)
+			list, err := fetchPresetList(listURL)
 			if err != nil {
 				log.Printf("预置列表拉取/解析失败：%v；本次按全范围扫描，不跳过任何 IP", err)
 			} else {
+				// 清单里的台名/分组全部登记下来，供两栏按地址回填
+				for _, it := range list {
+					setAddrMeta(fmt.Sprintf("%s:%d", intToIP(it.ip).String(), it.port), it.name, it.group)
+				}
+
+				addrMetaMu.Lock()
+				metaCnt, ipCnt := len(addrMeta), len(ipMeta)
+				addrMetaMu.Unlock()
+				log.Printf("预置清单登记台名：地址 %d 条，去重 IP %d 个", metaCnt, ipCnt)
+
 				inRange := make([]presetEntry, 0, len(list))
 				outCnt := 0
 				for _, it := range list {
@@ -1444,11 +1532,18 @@ func onStart() {
 			progressLbl.SetText(fmt.Sprintf("进度: %d/%d IP", d, totalIPs))
 			totalLbl.SetText(fmt.Sprintf("总数: %d IP，失败: %d", totalIPs, fails))
 			portLbl.SetText(portText)
-			if stopped {
-				currentLbl.SetText("已停止")
-			} else {
-				currentLbl.SetText("扫描完成")
+			currentLbl.SetText("正在扫描的 IP: 0 个")
+			if statusLbl != nil {
+				if stopped {
+					statusLbl.SetText("已停止")
+				} else {
+					statusLbl.SetText("✔ 扫描完成")
+				}
 			}
+			if activeView != nil {
+				activeView.Invalidate()
+			}
+			refreshResults()
 			startBtn.SetEnabled(true)
 			pauseBtn.SetText("暂停")
 			pauseBtn.SetEnabled(false)
@@ -1457,6 +1552,13 @@ func onStart() {
 		})
 
 		atomic.StoreInt32(&scanning, 0)
+		time.AfterFunc(400*time.Millisecond, func() {
+			mw.Synchronize(func() {
+				if activeView != nil {
+					activeView.Invalidate()
+				}
+			})
+		})
 		log.Printf("扫描结束，共扫描 %d 个IP，探测 %d 个端口（该范围理论上限 %d，含命中即停与复查），耗时 %s，发现 %d 个媒体口（分布在 %d 个IP）",
 			d, pd, totalPorts, fmtDuration(elapsed), found, mapLen())
 		if fails > 0 {
@@ -1473,9 +1575,10 @@ func onStart() {
 
 // presetEntry 预置列表里的一条地址
 type presetEntry struct {
-	ip   uint32
-	port int
-	name string
+	ip    uint32
+	port  int
+	name  string
+	group string
 }
 
 // fetchPresetList 拉取并解析预置地址清单。
@@ -1499,9 +1602,15 @@ func fetchPresetList(url string) ([]presetEntry, error) {
 	text := strings.TrimPrefix(string(body), "\ufeff")
 
 	var out []presetEntry
+	curGroup := ""
 	for _, line := range strings.Split(text, "\n") {
 		line = strings.TrimSpace(strings.TrimSuffix(line, "\r"))
-		if line == "" || strings.HasSuffix(line, "#genre#") {
+		if line == "" {
+			continue
+		}
+		// 「县级高清,#genre#」这种分组行：记下当前分组，后续条目归入该组
+		if strings.HasSuffix(line, "#genre#") {
+			curGroup = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(strings.TrimSuffix(line, "#genre#")), ","))
 			continue
 		}
 		name, addr := "", line
@@ -1524,7 +1633,7 @@ func fetchPresetList(url string) ([]presetEntry, error) {
 		if err != nil || port < 1 || port > 65535 {
 			continue
 		}
-		out = append(out, presetEntry{ip: ipToInt(ip), port: port, name: name})
+		out = append(out, presetEntry{ip: ipToInt(ip), port: port, name: name, group: curGroup})
 	}
 	if len(out) == 0 {
 		return nil, fmt.Errorf("清单里没有可识别的 IP:端口")
@@ -1833,4 +1942,72 @@ func saveResults() {
 	walk.MsgBox(mw, "扫描工具",
 		fmt.Sprintf("结果已保存到\n%s\n共 %d 条（rtp://）", path, len(list)),
 		walk.MsgBoxIconInformation)
+}
+
+// ---------- 参数区 4 行：两端分散对齐 ----------
+//
+// 每行是一个 HBox：[标签][控件]  … HSpacer …  [标签][控件]
+// HSpacer 吃掉全部剩余宽度，于是第一组贴左、最后一组贴右，窗口拉宽时自动拉开。
+
+var paramLabelFont = Font{Family: "Microsoft YaHei", PointSize: 11}
+
+func paramLabel(text string) Label {
+	return Label{
+		Text:          text,
+		Font:          paramLabelFont,
+		TextAlignment: AlignFar,
+		MinSize:       Size{Width: 100},
+		MaxSize:       Size{Width: 100},
+	}
+}
+
+// ---------- 参数区：10 列 Grid，两行各五组 ----------
+//
+// 第一行：网络接口 / 扫描方案 / 总并发数 / 并发地址 / 延迟毫秒
+// 第二行：起始地址 / 结束地址 / 起始端口 / 结束端口 / 预置列表
+
+func paramCells(names []string) []Widget {
+	return []Widget{
+		paramLabel("网络接口:"),
+		ComboBox{
+			AssignTo:     &ifaceBox,
+			Model:        names,
+			CurrentIndex: 0,
+			Font:         paramLabelFont,
+			MinSize:      Size{Width: 220},
+			MaxSize:      Size{Width: 100000},
+		},
+		paramLabel("扫描方案:"),
+		ComboBox{
+			AssignTo:     &presetBox,
+			Model:        presetNames(),
+			CurrentIndex: 1,
+			Font:         paramLabelFont,
+			MinSize:      Size{Width: 220},
+			MaxSize:      Size{Width: 100000},
+			OnCurrentIndexChanged: func() {
+				if workersEdit == nil || ipConcEdit == nil || delayEdit == nil {
+					return
+				}
+				applyPreset(presetBox.CurrentIndex())
+			},
+		},
+		paramLabel("总并发数:"),
+		LineEdit{AssignTo: &workersEdit, Text: defaultWorkers, Font: paramLabelFont, MinSize: Size{Width: 220}, MaxSize: Size{Width: 100000}},
+		paramLabel("并发地址:"),
+		LineEdit{AssignTo: &ipConcEdit, Text: defaultIPConc, Font: paramLabelFont, MinSize: Size{Width: 220}, MaxSize: Size{Width: 100000}},
+		paramLabel("延迟毫秒:"),
+		LineEdit{AssignTo: &delayEdit, Text: defaultDelayMs, Font: paramLabelFont, MinSize: Size{Width: 220}, MaxSize: Size{Width: 100000}},
+
+		paramLabel("起始地址:"),
+		LineEdit{AssignTo: &startIPEdit, Text: defaultStartIP, Font: paramLabelFont, MinSize: Size{Width: 220}, MaxSize: Size{Width: 100000}},
+		paramLabel("结束地址:"),
+		LineEdit{AssignTo: &endIPEdit, Text: defaultEndIP, Font: paramLabelFont, MinSize: Size{Width: 220}, MaxSize: Size{Width: 100000}},
+		paramLabel("起始端口:"),
+		LineEdit{AssignTo: &startPrtEdit, Text: defaultStartPort, Font: paramLabelFont, MinSize: Size{Width: 220}, MaxSize: Size{Width: 100000}},
+		paramLabel("结束端口:"),
+		LineEdit{AssignTo: &endPrtEdit, Text: defaultEndPort, Font: paramLabelFont, MinSize: Size{Width: 220}, MaxSize: Size{Width: 100000}},
+		paramLabel("预置列表:"),
+		LineEdit{AssignTo: &presetEdit, Text: presetPath, Font: paramLabelFont, MinSize: Size{Width: 220}, MaxSize: Size{Width: 100000}},
+	}
 }

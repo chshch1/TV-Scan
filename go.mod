@@ -1,4 +1,4 @@
-module github.com/chshch1/TV-Scan
+module iptv-multicast-blindscan
 
 go 1.26.0
 

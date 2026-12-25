@@ -43,7 +43,7 @@
 - **默认扫描范围** `239.253.92.10:6001` → `239.253.94.200:8130`（703 个 IP × 2130 个端口），启动即填入输入框，可随意改。
 - **三档场景一键切换**：保守试跑 / 推荐日常 / 激进速扫，分别配好总并发、IP 并发、组播延迟。
 - **两处并发分离**：`总并发` 是同时存在的 socket 上限，`IP并发` 决定同时推进多少个 IP，两者独立可调。
-- **左右两栏界面**：左栏实时列出「正在扫描的 IP」和它当前推进到的端口，右栏按窗口宽度自动分 3~5 列展示已命中的结果，两端对齐；窗口最大化后两栏铺满到底边。
+- **左右两栏界面**：左栏实时列出「正在扫描的 IP」和它当前推进到的端口，右栏按窗口宽度自动分 3 栏并排展示已命中的结果（窗口太窄时退回单栏）；窗口最大化后两栏铺满到底边。
 - **预置列表优先**：扫描前先拉 `Csc-TV/udp` 清单，清单里的 IP 只验证它列出的那个端口，通过就跳过该 IP，不通过再照常全扫。
 - **复查未命中**：第一遍没命中的 IP 用翻倍延迟再扫一遍，找回被短收包窗口漏掉的频道。
 - **进度与剩余时间**：`端口: 25,610 / 1,497,390（1.7%）　　剩余: 约 14 分 20 秒`，剩余时间按「已完成 IP 的平均探测端口数」推算，自动吸收命中即停带来的差异。
@@ -189,16 +189,21 @@ rtp://239.253.92.12:6042
 
 ```
 TV-Scan/
-├── main.go                     # 全部逻辑：扫描引擎 + 界面
+├── main.go                     # 入口：参数区、扫描引擎、日志与保存
+├── ui_list.go                  # 两栏自绘卡片（正在扫描 / 命中结果，GDI+ 圆角、斑马纹、滚动条）
+├── ui_pretty.go                # 配色、字体、按 DPI 缩放的自绘尺寸
+├── gdiplus.go                  # GDI+ 全 INT 封装
+├── icons.go                    # 窗口/品牌图标（PNG 以 base64 编进二进制）
+├── icons/app.ico.b64           # exe 文件图标（base64 文本，构建时还原成 ico）
 ├── go.mod / go.sum             # 依赖（lxn/walk、x/net）
 ├── app.manifest                # 高 DPI 感知（permonitorv2）+ 视觉样式
-├── rsrc.syso                   # Windows 图标资源（编译时自动链接）
+├── build.ps1 / build.sh        # 本地构建：还原图标 → rsrc 出资源 → 编译
 ├── .github/workflows/build.yml # 打 tag 自动出 exe 并发布 Release
 ├── LICENSE                     # MIT
 └── README.md
 ```
 
-构建产物与运行产物（`*.exe`、`扫描日志.log`、`扫描结果.txt`）已在 `.gitignore` 里排除。
+构建产物与运行产物（`*.exe`、`*.syso`、`扫描日志.log`、`扫描结果.txt`）已在 `.gitignore` 里排除。仓库**不提交二进制**：图标以 base64 文本存放，`.syso`（exe 图标 + manifest）在构建时用 `rsrc` 现场生成。
 
 ---
 
@@ -210,16 +215,19 @@ TV-Scan/
 git clone https://github.com/chshch1/TV-Scan.git
 cd TV-Scan
 
-# Linux / macOS 交叉编译 Windows 版
-GOOS=windows GOARCH=amd64 CGO_ENABLED=0 \
-  go build -trimpath -ldflags="-H windowsgui -s -w" -o 扫描工具.exe .
+# Linux / macOS 交叉编译（自动还原图标、生成 .syso 资源再编译）
+./build.sh
 ```
 
 在 Windows 上本机编译：
 
 ```powershell
-go build -trimpath -ldflags="-H windowsgui -s -w" -o 扫描工具.exe .
+.\build.ps1
 ```
+
+两个脚本做的是同一件事：把 `icons/app.ico.b64` 还原成 `icons/app.ico` → 用 `rsrc -manifest app.manifest -ico icons/app.ico` 生成 `rsrc_windows_amd64.syso` → 编译出 `扫描工具.exe`。首次运行会 `go install github.com/akavel/rsrc@latest`。
+
+只想编译、不要 exe 图标时，直接 `go build -trimpath -ldflags="-H windowsgui -s -w" -o 扫描工具.exe .` 也能出包，但 exe 会显示成系统默认空白图标，且丢失 manifest 里的高 DPI 声明（高分屏下界面发虚）。
 
 - `-H windowsgui`：不弹控制台窗口；调试时去掉它，就能看到 panic 的完整栈。
 - `-s -w`：去掉符号表和调试信息，体积从 ~13 MB 降到 ~10 MB。
